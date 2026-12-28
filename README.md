@@ -36,6 +36,8 @@ The key name shows on the door you're facing.
 
 Safes and car trunks that take a key get markers too.
 
+**Is that a jacket?** Hanging jackets that you can search get a white dot. The ones that are only decoration get nothing. Such a silly idea to add some jackets that are searchable and some that are not. 
+
 Markers show within 20 metres and don't show through walls. They hide while you aim, while your inventory is open, and in your hideout.
 
 ## Installation
@@ -53,12 +55,15 @@ Needs SPT 5.0.0. It doesn't work on SPT 4.x, and it's not tested with Fika.
 Press F12 in the game.
 
 - **Show Door Markers**: turns all markers on or off.
+- **Mark Doors**: marks the doors that work. On by default.
+- **Mark Fake Doors**: shows a red X on doors that are not doors. Off by default. Garage doors and gates don't get one.
 - **Show Key Names**: names the key for the door you face. On by default.
 - **Mark Open Doors**: also marks doors that are already open. Off by default.
 - **Mark Safes And Car Trunks**: on by default.
+- **Mark Jackets**: on by default.
 - **Marker Distance**: 5 to 50 metres.
 
-You can also change the size and color of the markers.
+You can also change the size and color of every marker, change the size of the key name, and show a dash instead of the X.
 
 ## Building
 

@@ -10,20 +10,32 @@ using UnityEngine;
 
 namespace IsThatADoor
 {
-    internal enum Marker { None, Dot, KeyDot, Boot, OtherSideDot, SwitchDot, Lock, StashLock }
+    internal enum Marker { None, Dot, KeyDot, Boot, OtherSideDot, SwitchDot, Lock, StashLock, FakeDoor }
 
     // Finds the doors near the player, and draws a marker on the handle of each one in sight.
-    // "Door" here also means a safe or a car trunk that takes a key.
+    // "Door" here also means a safe or a car trunk that takes a key, or a jacket you can search.
     public class DoorMarkers : MonoBehaviour
     {
         private const float RefreshSeconds = 0.25f;
         private const float SpawnDelaySeconds = 3f;
         private const float FacingDegrees = 10f;
 
+        // The game's five containers named "Jacket". A jacket that is only decoration is not a container.
+        private static readonly HashSet<string> JacketIds = new()
+        {
+            "578f8778245977358849a9b5",
+            "5914944186f774189e5e76c2",
+            "5937ef2b86f77408a47244b3",
+            "59387ac686f77401442ddd61",
+            "67adf4a95247ac91530fcec7",
+        };
+
         private readonly List<(WorldInteractiveObject Door, Marker Marker, string? KeyName)> _marked = new();
+        private readonly List<Vector3> _fakeDoors = new();
         private readonly HashSet<string> _switchedDoors = new();
-        private List<(WorldInteractiveObject Door, Vector3 Position)>? _doors;
+        private List<(WorldInteractiveObject Door, Vector3 Position, bool IsJacket)>? _doors;
         private HashSet<string> _stashKeys = new();
+        private bool _isHideout;
         private float _nextRefresh;
 
         public DoorMarkers(IntPtr pointer) : base(pointer) { }
@@ -35,6 +47,8 @@ namespace IsThatADoor
             {
                 _doors = null;
                 _marked.Clear();
+                _fakeDoors.Clear();
+                FakeDoors.Clear();
                 _nextRefresh = Time.time + SpawnDelaySeconds;
                 return;
             }
@@ -49,6 +63,8 @@ namespace IsThatADoor
             // The cursor shows while the inventory or a menu is open.
             var camera = Camera.main;
             if (camera == null || Cursor.visible || Event.current.type != EventType.Repaint) return;
+
+            foreach (var fakeDoor in _fakeDoors) MarkerIcons.Draw(Marker.FakeDoor, camera, fakeDoor);
 
             string? facingKeyName = null;
             var facingPosition = Vector3.zero;
@@ -71,6 +87,7 @@ namespace IsThatADoor
         private void ChooseMarkers(Player player)
         {
             _marked.Clear();
+            _fakeDoors.Clear();
             var camera = Camera.main;
             bool isAiming = player.ProceduralWeaponAnimation?.IsAiming == true;
             if (!Plugin.ShowMarkers.Value || camera == null || isAiming) return;
@@ -78,22 +95,26 @@ namespace IsThatADoor
             // Searching the whole map is slow, so it happens once per raid.
             if (_doors == null) FindDoors();
 
+            var eye = camera.transform.position;
+            if (Plugin.MarkFakeDoors.Value && !_isHideout)
+                _fakeDoors.AddRange(FakeDoors.Near(eye, Plugin.MaxDistance.Value).Where(middle => InSight(eye, middle)));
+
             // Lazy, because most of the time no locked door is in sight.
             var carriedKeys = new Lazy<HashSet<string>>(() => KeysIn(player.Inventory, EPlayerItems.Equipment));
-            var eye = camera.transform.position;
-            foreach (var (door, position) in _doors!)
+            foreach (var (door, position, isJacket) in _doors!)
             {
                 // The saved position rules out far doors cheaply. The handle can be a few metres from it.
                 if (Vector3.Distance(eye, position) > Plugin.MaxDistance.Value + 3f) continue;
 
                 if (door == null || !door.gameObject.activeInHierarchy) continue;
                 if (door.DoorState.HasFlag(EDoorState.Sealed)) continue;
-                if (!Plugin.MarkContainers.Value && door.TryCast<Door>() == null) continue;
+                var setting = isJacket ? Plugin.MarkJackets : door.TryCast<Door>() != null ? Plugin.MarkDoors : Plugin.MarkContainers;
+                if (!setting.Value) continue;
 
                 var handle = HandlePosition(door);
                 if (Vector3.Distance(eye, handle) > Plugin.MaxDistance.Value || !InSight(eye, handle)) continue;
 
-                var marker = MarkerFor(door, player, carriedKeys);
+                var marker = isJacket ? JacketMarker(door) : MarkerFor(door, player, carriedKeys);
                 string? keyName = Plugin.ShowKeyNames.Value && door.Operatable ? KeyName(door) : null;
                 if (marker != Marker.None || keyName != null) _marked.Add((door, marker, keyName));
             }
@@ -104,14 +125,15 @@ namespace IsThatADoor
             _doors = new();
             _switchedDoors.Clear();
 
-            bool isHideout = Singleton<GameWorld>.Instance.TryCast<HideoutGameWorld>() != null;
-            if (isHideout) return;
+            _isHideout = Singleton<GameWorld>.Instance.TryCast<HideoutGameWorld>() != null;
+            if (_isHideout) return;
 
             foreach (var found in FindObjectsOfType<WorldInteractiveObject>(true))
             {
                 // Safes and car trunks only count if they take a key. Most do not.
-                if (found.TryCast<Door>() != null || (TakesKey(found) && IsContainer(found)))
-                    _doors.Add((found, found.transform.position));
+                bool isJacket = IsJacket(found);
+                if (isJacket || found.TryCast<Door>() != null || (TakesKey(found) && IsContainer(found)))
+                    _doors.Add((found, found.transform.position, isJacket));
 
                 var control = found.TryCast<Switch>();
                 if (control != null && control.Door != null && control.Interaction is EInteractionType.Open or EInteractionType.Unlock)
@@ -125,6 +147,16 @@ namespace IsThatADoor
 
         private static bool IsContainer(WorldInteractiveObject found) =>
             found.TryCast<LootableContainer>() != null || found.TryCast<Trunk>() != null;
+
+        private static bool IsJacket(WorldInteractiveObject found)
+        {
+            // A jacket that did not spawn in this raid has no item.
+            var container = found.TryCast<LootableContainer>();
+            return container != null && container.ItemOwner != null && JacketIds.Contains(container.Template);
+        }
+
+        private static Marker JacketMarker(WorldInteractiveObject jacket) =>
+            jacket.DoorState.HasFlag(EDoorState.Open) ? Marker.None : Marker.Dot;
 
         private static bool TakesKey(WorldInteractiveObject door) => !string.IsNullOrEmpty(door.KeyId);
 
